@@ -1,0 +1,45 @@
+name: BromNav bijwerken
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '20 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+jobs:
+  bouw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: github-pages
+      url: ${{ steps.klaar.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: week
+        run: echo "nr=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+      - id: bewaard
+        uses: actions/cache@v6
+        with:
+          path: site/wegen
+          key: wegen-${{ steps.week.outputs.nr }}-${{ hashFiles('maak_wegen.py') }}
+      - if: steps.bewaard.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq osmium-tool
+          python3 -m venv /tmp/py && /tmp/py/bin/pip install -q osmium numpy
+          curl -fL --retry 3 -o /tmp/nl.osm.pbf https://download.geofabrik.de/europe/netherlands-latest.osm.pbf
+          osmium tags-filter /tmp/nl.osm.pbf w/highway w/route=ferry r/type=restriction -o /tmp/wegen.osm.pbf
+          rm /tmp/nl.osm.pbf
+          mkdir -p site
+          /tmp/py/bin/python maak_wegen.py /tmp/wegen.osm.pbf site/wegen
+      - run: cp index.html site/
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: klaar
+        uses: actions/deploy-pages@v5
