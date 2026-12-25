@@ -43,12 +43,8 @@ svg{display:block}
 .bol{flex:none;width:12px;height:12px;border-radius:50%;border:3px solid var(--blauw)}.bol.naar{border-color:var(--rood)}
 
 .vel{position:absolute;z-index:2;left:0;right:0;bottom:0;max-width:540px;margin:auto;background:#fff;border-radius:20px 20px 0 0;box-shadow:0 -1px 4px rgba(32,33,36,.2),0 -4px 14px rgba(32,33,36,.1);padding:18px 16px calc(14px + var(--b))}
-.keuze{display:flex;align-items:center;gap:14px;width:100%;padding:11px 14px;border-radius:14px;text-align:left;border:2px solid transparent}
-.keuze[aria-pressed=true]{background:#eaf2fd;border-color:#a9cbf7}
-.keuze div{flex:1}
-.keuze b{font-size:21px;font-weight:600;color:var(--groen)}
-.keuze em{font-style:normal;color:var(--zacht);font-size:17px}
-.keuze small{display:block;color:var(--zacht);font-size:14px}
+#totaal{margin:0 2px;font-size:19px;color:var(--zacht)}
+#totaal b{font-size:26px;font-weight:600;color:var(--groen)}
 #uitleg{margin:10px 2px 14px;font-size:14px;color:var(--zacht)}
 #uitleg.let{color:#8a3b00}
 #start{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;height:52px;border-radius:26px;background:var(--blauw);color:#fff;font-size:18px;font-weight:600}
@@ -77,8 +73,6 @@ svg{display:block}
 
 .rond{position:absolute;z-index:1;right:12px;bottom:calc(var(--voet) + 16px);width:54px;height:54px;border-radius:50%;background:#fff;box-shadow:var(--schaduw);display:grid;place-items:center;color:var(--blauw)}
 #melding{position:absolute;z-index:3;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);bottom:calc(var(--voet) + 104px);padding:12px 18px;border-radius:12px;background:#303134;color:#fff;text-align:center;box-shadow:var(--schaduw)}
-.bel{padding:5px 11px;border-radius:14px;background:#fff;box-shadow:var(--schaduw);font-weight:600;font-size:15px;color:var(--zacht);cursor:pointer}
-.bel.aan{background:var(--blauw);color:#fff}
 .maplibregl-ctrl-bottom-right,.maplibregl-ctrl-bottom-left{bottom:var(--voet)}
 .maplibregl-ctrl-attrib{font-size:11px}
 @media (orientation:landscape) and (max-height:520px){
@@ -104,8 +98,7 @@ svg{display:block}
 </div>
 
 <div id="onder" class="vel" hidden>
-  <button class="keuze" id="k-brom"><div><b></b> <em></em><small>Brommerroute</small></div></button>
-  <button class="keuze" id="k-kort"><div><b></b> <em></em><small>Kortere route over gewone wegen</small></div></button>
+  <p id="totaal" hidden><b></b> <span></span></p>
   <p id="uitleg"></p>
   <button id="start" disabled><svg viewBox="0 0 24 24" width="22" fill="currentColor"><path d="M12 2 20 21l-8-4-8 4Z"/></svg>Starten</button>
 </div>
@@ -132,16 +125,8 @@ svg{display:block}
 /* ---------- Instellingen: pas hier gerust dingen aan ---------- */
 const MAX_BROMMER = 45;         // km/u
 const VAN_ROUTE_METER = 45;     // verder van de lijn = nieuwe route
-const SERVER    = 'https://valhalla1.openstreetmap.de/';
 const ZOEK_API  = 'https://api.pdok.nl/bzk/locatieserver/search/v3_1/free';
 const KAART     = 'https://tiles.openfreemap.org/styles/liberty';
-const PROFIELEN = {
-  brom: {costing:'motor_scooter', costing_options:{motor_scooter:{top_speed:MAX_BROMMER}},
-    uitleg:'Alleen wegen waar een brommer volgens de kaart mag rijden. Dit kan een omweg zijn.'},
-  // De dienst kent veel bromfietspaden niet; daarom volgt deze route de gewone weg ernaast.
-  kort: {costing:'auto', costing_options:{auto:{top_speed:MAX_BROMMER,use_highways:0}},
-    uitleg:'Niet gecontroleerd op brommers. Neem het bromfietspad als dat ernaast ligt en volg de borden.'}
-};
 
 /* ---------- Hulpjes ---------- */
 const $ = id => document.getElementById(id);
@@ -173,12 +158,186 @@ function ontcijfer(s){            // polyline met 6 decimalen
 }
 
 
-async function vraag(pad,data,ms=20000){
-  const stopper=new AbortController(), t=setTimeout(()=>stopper.abort(),ms);
-  try{ const r=await fetch(SERVER+pad+'?json='+encodeURIComponent(JSON.stringify(data)),{signal:stopper.signal}); if(!r.ok) throw new Error(pad+' '+r.status); return await r.json() }
-  finally{ clearTimeout(t) }
+/* ---------- Eigen brommerroute: rekent op je telefoon met het wegennet uit de map "wegen" ---------- */
+const V={HEEN:1,TERUG:2,ROTONDE:4,BEST:8,ONVERHARD:16,SNEL:32,NAAST:64,AHEEN:128,ATERUG:256};
+const BASIS_KMU=[45,45,45,45,45,40,30,15,18,18,28,8];   // rijtempo per soort weg
+const net={info:null,vakken:new Map(),E:[],uit:new Map(),verbod:new Map(),
+  async haal(naam){                // naam -> bytes, of null
+    const r=await fetch('wegen/'+naam); if(!r.ok) throw new Error('wegen '+r.status); return r.arrayBuffer() }};
+const sleutel=(x,y)=>y*1e9+x;      // x en y in miljoensten van een graad
+const vakVan=(x,y)=>Math.floor(x/1e6/net.info.stapLon+1e-9)+'_'+Math.floor(y/1e6/net.info.stapLat+1e-9);
+const afst=(x1,y1,x2,y2)=>Math.hypot((x2-x1)*Math.cos((y1+y2)/2e6*RAD),y2-y1)*.111195;
+async function netInfo(){
+  if(!net.info){ const i=JSON.parse(new TextDecoder().decode(await net.haal('info.json'))); i.set=new Set(i.tegels); net.info=i }
+  return net.info;
 }
-const wacht = ms => new Promise(r=>setTimeout(r,ms));
+async function pakUit(buf){
+  const b=new Uint8Array(buf); if(b[0]!==31||b[1]!==139) return b;      // server heeft al uitgepakt
+  return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+}
+function laadVak(v){
+  if(net.vakken.has(v)) return net.vakken.get(v);
+  const p=(async()=>{
+    if(!net.info.set.has(v)) return;
+    leesVak(v,await pakUit(await net.haal(v+'.bin')));
+  })();
+  net.vakken.set(v,p); p.then(()=>p.klaar=true,()=>net.vakken.delete(v)); return p;
+}
+function leesVak(v,b){
+  let i=0; const lees=()=>{ let r=0,m=1,c; do{ c=b[i++]; r+=(c&127)*m; m*=128 }while(c>127); return r%2?-(r+1)/2:r/2 };
+  const nl=lees(), namen=new TextDecoder().decode(b.subarray(i,i+nl)).split('\n'); i+=nl;
+  const n=lees(); let x=0,y=0;
+  for(let k=0;k<n;k++){
+    const vl=lees(),soort=lees(),lim=lees(),naam=namen[lees()]||'',wid=lees(),np=lees(), p=new Int32Array(np*2); let len=0;
+    for(let j=0;j<np;j++){ x+=lees(); y+=lees(); p[2*j]=x; p[2*j+1]=y; if(j) len+=afst(p[2*j-2],p[2*j-1],x,y) }
+    const a=vakVan(p[0],p[1]), z=vakVan(x,y), ander=a===v?z:a;
+    if(ander!==v&&net.vakken.get(ander)?.gelezen) continue;             // staat al in het buurvak
+    const id=net.E.length, e={vl,soort,lim,naam,wid,p,len,a:sleutel(p[0],p[1]),b:sleutel(x,y)};
+    net.E.push(e);
+    for(const [q,d] of [[e.a,0],[e.b,1]]){ let l=net.uit.get(q); if(!l) net.uit.set(q,l=[]); l.push(id*2+d) }
+  }
+  for(let k=lees();k>0;k--){ const s=sleutel(lees(),lees()), r={van:lees(),naar:lees(),alleen:lees()}; let l=net.verbod.get(s); if(!l) net.verbod.set(s,l=[]); l.push(r) }
+  const h=net.vakken.get(v); if(h) h.gelezen=true;
+}
+// Een "stuk" is wegdeel*2 + richting (0 = heen, 1 = terug)
+const magIn=(e,d)=>e.vl&(d?V.TERUG:V.HEEN);
+function tempo(e){ return Math.min(e.lim||99,MAX_BROMMER,BASIS_KMU[e.soort]||30)*.9/3.6*(e.vl&V.ONVERHARD?.6:1) }
+function kosten(e){
+  let f=1;
+  if(e.vl&V.NAAST) f*=8;           // er ligt een bromfietspad naast: neem dat
+  if(e.vl&V.SNEL) f*=15;
+  if(e.vl&V.ONVERHARD) f*=3;
+  if(e.vl&V.BEST) f*=5;
+  if(e.lim>=70&&e.soort<9) f*=1.5;
+  if(e.soort===8) f*=1.6;
+  return e.len/tempo(e)*f;
+}
+function hoekVan(e,eind,uitgaand){ // richting vlak bij een uiteinde, over ongeveer 15 meter
+  const p=e.p,n=p.length/2; let i=eind?n-1:0,x0=p[2*i],y0=p[2*i+1],s=eind?-1:1,j=i,d=0;
+  do{ j+=s; d=afst(x0,y0,p[2*j],p[2*j+1]) }while(d<15&&j+s>=0&&j+s<n);
+  const h=richting([x0/1e6,y0/1e6],[p[2*j]/1e6,p[2*j+1]/1e6]); return uitgaand?h:(h+180)%360;
+}
+const draai=(van,naar)=>((naar-van+540)%360)-180;
+function dichtbij(p,straal,filter){
+  const x=p[0]*1e6,y=p[1]*1e6,kx=Math.cos(p[1]*RAD)*.111195,uit=[],rx=straal/kx,ry=straal/.111195;
+  for(let id=0;id<net.E.length;id++){
+    const e=net.E[id],q=e.p; if(!filter(e)) continue; let best=null,langs=0;
+    for(let j=2;j<q.length;j+=2){
+      const ax=q[j-2],ay=q[j-1],bx=q[j],by=q[j+1];
+      const L=(ax===bx&&ay===by)?0:afst(ax,ay,bx,by);
+      if(Math.min(ax,bx)-rx<x&&Math.max(ax,bx)+rx>x&&Math.min(ay,by)-ry<y&&Math.max(ay,by)+ry>y){
+        const dx=(bx-ax)*kx,dy=(by-ay)*.111195,l=dx*dx+dy*dy, t=l?Math.max(0,Math.min(1,((x-ax)*kx*dx+(y-ay)*.111195*dy)/l)):0;
+        const px=ax+(bx-ax)*t,py=ay+(by-ay)*t,d=Math.hypot((x-px)*kx,(y-py)*.111195);
+        if(d<=straal&&(!best||d<best.d)) best={id,d,langs:langs+t*L,j,q:[px,py],h:richting([ax/1e6,ay/1e6],[bx/1e6,by/1e6])};
+      }
+      langs+=L;
+    }
+    if(best) uit.push(best);
+  }
+  return uit.sort((a,b)=>a.d-b.d);
+}
+async function laadRond(p,m){
+  const dx=m/(.111195*Math.cos(p[1]*RAD)),dy=m/.111195,x=p[0]*1e6,y=p[1]*1e6,v=new Set();
+  for(const a of [-dx,0,dx]) for(const b of [-dy,0,dy]) v.add(vakVan(x+a,y+b));
+  await Promise.all([...v].map(laadVak));
+}
+async function zoekRoute(van,naar,koers){
+  await netInfo(); await Promise.all([laadRond(van,500),laadRond(naar,500)]);
+  const ver=meters(van,naar), stap=5000, voor=new Set();
+  for(let k=0;k<=ver;k+=stap){ const t=k/ver||0; voor.add(vakVan((van[0]+(naar[0]-van[0])*t)*1e6,(van[1]+(naar[1]-van[1])*t)*1e6)) }
+  await Promise.all([...voor].map(laadVak));
+  // Eerst zonder doorgaande 70/80-wegen. Pas als dat echt niet lukt mét, en dan met waarschuwing.
+  return await reken(van,naar,koers,false,60)||await reken(van,naar,koers,false,600)||await reken(van,naar,koers,true,600);
+}
+async function reken(van,naar,koers,noodgeval,ruimte){
+  const mag=e=>(e.vl&3)&&(noodgeval||!(e.vl&V.SNEL));
+  const kies=p=>{ const l=dichtbij(p,600,mag); return l.filter(c=>c.d<=l[0].d+ruimte).slice(0,ruimte) };
+  const S=kies(van), D=kies(naar);
+  if(!S.length||!D.length) return null;
+  const nx=naar[0]*1e6,ny=naar[1]*1e6,ruim=Math.max(12000,meters(van,naar)*.6), ver=meters(van,naar);
+  const G=new Map(),vorig=new Map(),klaar=new Set(), doelen=new Map(); let einde=null,eindG=Infinity;
+  for(const c of D){ if(!doelen.has(c.id)) doelen.set(c.id,c) }
+  // wachtrij
+  const hk=[],hv=[]; 
+  const push=(k,v)=>{ let i=hk.length; hk.push(k); hv.push(v); while(i){ const p=(i-1)>>1; if(hk[p]<=k) break; hk[i]=hk[p]; hv[i]=hv[p]; i=p } hk[i]=k; hv[i]=v };
+  const pop=()=>{ const v=hv[0],k=hk.pop(),w=hv.pop(),n=hk.length; if(n){ let i=0; for(;;){ let c=2*i+1; if(c>=n) break; if(c+1<n&&hk[c+1]<hk[c]) c++; if(hk[c]>=k) break; hk[i]=hk[c]; hv[i]=hv[c]; i=c } hk[i]=k; hv[i]=w } return v };
+  const H=(x,y)=>afst(x,y,nx,ny)/12.5;
+  const eindpunt=(e,d)=>d?[e.p[0],e.p[1]]:[e.p[e.p.length-2],e.p[e.p.length-1]];
+  const zet=(st,g,uit)=>{ if(g<(G.get(st)??Infinity)){ G.set(st,g); vorig.set(st,uit); const [x,y]=eindpunt(net.E[st>>1],st&1); push(g+H(x,y),st) } };
+  const testDoel=(st,g0,vanaf,start)=>{ const c=doelen.get(st>>1); if(!c) return; const e=net.E[st>>1], pos=st&1?e.len-c.langs:c.langs;
+    if(pos<vanaf) return; const g=g0+kosten(e)*(pos-vanaf)/(e.len||1)+c.d*1.5; if(g<eindG){ eindG=g; einde={st,uit:start,c} } };
+  for(const c of S){ const e=net.E[c.id]; for(const d of [0,1]) if(magIn(e,d)){
+    const st=c.id*2+d, pos=d?e.len-c.langs:c.langs, om=koers==null?0:Math.abs(draai(koers,(c.h+(d?180:0))%360))>100?45:0, g=c.d*1.5+om;
+    testDoel(st,g,pos,{start:c}); zet(st,g+kosten(e)*(e.len-pos)/(e.len||1),{start:c}) } }
+  let n=0;
+  while(hk.length){
+    if(hk[0]>=eindG) break;
+    const st=pop(); if(klaar.has(st)) continue; klaar.add(st);
+    if(++n%15000===0) await new Promise(r=>setTimeout(r));
+    const e=net.E[st>>1],[x,y]=eindpunt(e,st&1);
+    if(afst(x,y,nx,ny)+afst(x,y,van[0]*1e6,van[1]*1e6)>ver+2*ruim) continue;
+    const v=vakVan(x,y); if(!net.vakken.get(v)?.klaar) await laadVak(v);
+    const kn=sleutel(x,y),l=net.uit.get(kn)||[],verb=net.verbod.get(kn)?.filter(r=>r.van===e.wid),g=G.get(st),inH=hoekVan(e,!(st&1),false);
+    let kan=0;
+    for(const u of l){
+      if(u===(st^1)) continue; const f=net.E[u>>1]; if(!mag(f)||!magIn(f,u&1)) continue; kan++;
+      if(verb&&verb.length&&verb.some(r=>r.alleen?(r.naar!==f.wid&&verb.filter(q=>q.alleen).every(q=>q.naar!==f.wid)):r.naar===f.wid)) continue;
+      const a=draai(inH,hoekVan(f,u&1,true)), extra=(Math.abs(a)>150?25:a<-45?7:a>45?4:0)+(f.soort===11&&e.soort!==11?300:0), g2=g+extra;
+      testDoel(u,g2,0,st); zet(u,g2+kosten(f),st);
+    }
+    if(!kan&&magIn(e,!(st&1))) zet(st^1,g+60+kosten(e),st);             // doodlopend: keren
+  }
+  if(!einde) return null;
+  const pad=[einde.st]; let u=einde.uit; while(typeof u==='number'){ pad.push(u); u=vorig.get(u) } pad.reverse();
+  return bouwRoute(pad,u.start,einde.c);
+}
+function bouwRoute(pad,start,eind){
+  const punten=[],cum=[],limiet=[],soort=[],begin=[]; let tijd=0,twijfel=0,onverhard=0;
+  const voeg=(x,y,e)=>{ const p=[x/1e6,y/1e6],n=punten.length; if(n){ const d=meters(punten[n-1],p); if(d<.05) return; cum.push(cum[n-1]+d); limiet[n-1]=e.lim; soort[n-1]=e.vl&V.SNEL?-1:e.soort; tijd+=d/tempo(e); if(e.vl&V.SNEL) twijfel+=d; if(e.vl&V.ONVERHARD) onverhard+=d } else cum.push(0); punten.push(p) };
+  pad.forEach((st,k)=>{
+    const e=net.E[st>>1],p=e.p,m=p.length,d=st&1; let van=d?m-2:0,tot=d?0:m-2;
+    if(k===0){ voeg(...start.q,e); van=d?start.j-2:start.j }
+    begin[k]=Math.max(0,punten.length-1);
+    if(k===pad.length-1) tot=d?eind.j:eind.j-2;
+    if(d) for(let i=van;i>=tot;i-=2) voeg(p[i],p[i+1],e); else for(let i=van;i<=tot;i+=2) voeg(p[i],p[i+1],e);
+    if(k===pad.length-1) voeg(...eind.q,e);
+  });
+  if(punten.length<2){ punten.push(punten[0].slice()); cum.push(0) }
+  const S=[maak(1,0,'Rijd '+['naar het noorden','naar het oosten','naar het zuiden','naar het westen'][Math.round(richting(punten[0],punten[Math.min(3,punten.length-1)])/90)%4],net.E[pad[0]>>1])];
+  for(let k=1;k<pad.length;k++){
+    const A=net.E[pad[k-1]>>1],B=net.E[pad[k]>>1],da=pad[k-1]&1,db=pad[k]&1;
+    if(B.vl&V.ROTONDE&&!(A.vl&V.ROTONDE)){                              // rotonde: tel de afslagen
+      let n=0,j=k; while(j<pad.length&&net.E[pad[j]>>1].vl&V.ROTONDE){
+        const f=net.E[pad[j]>>1],kn=pad[j]&1?f.a:f.b;
+        if((net.uit.get(kn)||[]).some(u=>{ const q=net.E[u>>1]; return !(q.vl&V.ROTONDE)&&q.soort<9&&(q.vl&(u&1?V.TERUG|V.ATERUG:V.HEEN|V.AHEEN)) })) n++;
+        j++ }
+      if(j<pad.length){ n=Math.max(1,n); const C=net.E[pad[j]>>1], s=maak(26,begin[k],'Neem op de rotonde de '+n+'e afslag',C); s.roundabout_exit_count=n; S.push(s) }
+      k=j; continue;
+    }
+    if(pad[k]===(pad[k-1]^1)){ S.push(maak(13,begin[k],'Keer om',B)); continue }
+    const kn=db?B.b:B.a,inH=hoekVan(A,!da,false),a=draai(inH,hoekVan(B,db,true));
+    const anders=(net.uit.get(kn)||[]).filter(u=>u!==pad[k]&&u!==(pad[k-1]^1)&&net.E[u>>1].soort<=10).map(u=>draai(inH,hoekVan(net.E[u>>1],u&1,true)));
+    const op=B.soort===10&&A.soort!==10, af=A.soort===10&&B.soort!==10, veer=B.soort===11&&A.soort!==11, h=Math.abs(a), R=a>0;
+    if(veer){ S.push(maak(28,begin[k],'Neem de veerpont',B)); continue }
+    if(!anders.length&&!(op&&h>20)) continue;
+    let ty=0,t='';
+    if(h>150){ ty=R?11:14; t='Ga scherp '+(R?'rechts':'links') }
+    else if(h>50){ ty=R?10:15; t='Sla '+(R?'rechtsaf':'linksaf') }
+    else if(h>22&&(anders.some(q=>Math.abs(q)<h)||(op||af))){ ty=R?9:16; t='Houd '+(R?'rechts':'links')+' aan' }
+    else if(anders.some(q=>Math.abs(q)<35)&&h>8&&!(A.naam&&A.naam===B.naam)){ const l=anders.reduce((x,q)=>Math.abs(q)<Math.abs(x)?q:x,180); ty=a>l?9:16; t='Houd '+(a>l?'rechts':'links')+' aan' }
+    else if(op) { ty=8; t='Rijd rechtdoor' }
+    if(ty) S.push(maak(ty,begin[k],t,B));
+  }
+  // Slingertjes binnen 25 meter die per saldo rechtdoor gaan weglaten
+  for(let i=S.length-1;i>1;i--){ const a=S[i-1],b=S[i],w=t=>({10:90,15:-90,9:35,16:-35}[t]||999);
+    if(cum[b.begin_shape_index]-cum[a.begin_shape_index]<25&&w(a.type)+w(b.type)===0&&a.pad===b.pad) S.splice(i-1,2), i-- }
+  const e=maak(4,punten.length-1,'Je bent er bijna',null); e.instruction='Je bestemming'; e.verbal_pre_transition_instruction='Je bent er bijna.'; e.verbal_transition_alert_instruction='Je bestemming.'; S.push(e);
+  return {punten,cum,limiet,soort,stappen:S,tijd,twijfel,onverhard,lengte:cum[cum.length-1]};
+  function maak(type,i,tekst,e){
+    const pad10=e&&e.soort===10, naam=e?e.naam:'', z=tekst+(pad10?', het bromfietspad op':naam&&type!==28?(type===1?' op ':', ')+naam.replace(/ \(.*\)/,''):'')+'.';
+    return {type,begin_shape_index:i,instruction:z,verbal_pre_transition_instruction:z,verbal_transition_alert_instruction:z,pad:pad10,street_names:pad10?['Bromfietspad']:naam?[naam]:null};
+  }
+}
 
 /* ---------- Kaart ---------- */
 function kleurKaart(stijl){       // rustige, lichte kaart met gele hoofdwegen
@@ -210,31 +369,20 @@ function lijn(c,soort){ return {type:'Feature',properties:{soort:soort||''},geom
 map.once('load',()=>{
   const v={'line-cap':'round','line-join':'round'}, lagen=map.getStyle().layers, eerste=lagen[lagen.findLastIndex(l=>l.type!=='symbol')+1]?.id;
   const breed=(a,b)=>['interpolate',['linear'],['zoom'],10,a,17,b];
-  for(const b of ['anders','route']) map.addSource(b,{type:'geojson',data:lijn([])});
-  map.addLayer({id:'anders-rand',type:'line',source:'anders',layout:v,paint:{'line-color':'#7d8fa8','line-width':breed(7,15)}},eerste);
-  map.addLayer({id:'anders',type:'line',source:'anders',layout:v,paint:{'line-color':'#b9c8dd','line-width':breed(4.5,11)}},eerste);
+  for(const b of ['route','twijfel']) map.addSource(b,{type:'geojson',data:lijn([])});
   map.addLayer({id:'route-rand',type:'line',source:'route',layout:v,paint:{'line-color':'#0d4fae','line-width':breed(8,17)}},eerste);
   map.addLayer({id:'route',type:'line',source:'route',layout:v,paint:{'line-color':'#2f86f6','line-width':breed(5.5,13)}},eerste);
-  map.on('click','anders',()=>{ if(!rijdt) kiesRoute(gekozen==='brom'?'kort':'brom') });
+  map.addLayer({id:'twijfel',type:'line',source:'twijfel',layout:v,paint:{'line-color':'#f08c00','line-width':breed(5.5,13)}},eerste);
   kaartKlaar=true; tekenRoute();
 });
-const bellen=[];
 function tekenRoute(vanaf){
   if(!kaartKlaar) return;
   const p=route?(vanaf?[vanaf.q,...route.punten.slice(vanaf.i+1)]:route.punten):[];
   map.getSource('route').setData(lijn(p.length>1?p:[]));
   if(vanaf) return;
-  const ander=!rijdt&&route?routes[gekozen==='brom'?'kort':'brom']:null;
-  map.getSource('anders').setData(lijn(ander?ander.punten:[]));
-  while(bellen.length) bellen.pop().remove();
-  if(!rijdt&&route) for(const s of ['brom','kort']) if(routes[s]){
-    const e=document.createElement('button'); e.className='bel'+(s===gekozen?' aan':''); e.textContent=toonTijd(routes[s].tijd);
-    e.onclick=ev=>{ ev.stopPropagation(); kiesRoute(s) };
-    // Zet het tijdje op het stuk waar de routes het verst uit elkaar liggen
-    const P=routes[s].punten, o=routes[s==='brom'?'kort':'brom']; let best=P[P.length>>1], ver=-1;
-    if(o) for(let i=0;i<P.length;i+=Math.ceil(P.length/60)){ let m=Infinity; for(let j=0;j<o.punten.length;j+=Math.ceil(o.punten.length/120)) m=Math.min(m,meters(P[i],o.punten[j])); if(m>ver){ ver=m; best=P[i] } }
-    bellen.push(new maplibregl.Marker({element:e,anchor:'bottom',offset:[0,-6]}).setLngLat(best).addTo(map));
-  }
+  const f=[]; let deel=null;       // oranje: stuk waarvan niet zeker is dat een brommer er mag
+  if(route) route.soort.forEach((s,i)=>{ if(s===-1){ if(!deel) f.push(lijn(deel=[route.punten[i]])); deel.push(route.punten[i+1]) } else deel=null });
+  map.getSource('twijfel').setData({type:'FeatureCollection',features:f});
 }
 const ikEl=document.createElement('div');
 const STIP='<svg viewBox="0 0 64 64" width="64"><defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="32" cy="32" r="30"><stop offset=".2" stop-color="#1a6fe0" stop-opacity=".55"/><stop offset="1" stop-color="#1a6fe0" stop-opacity="0"/></radialGradient></defs><path d="M32 32 16 4a32 32 0 0 1 32 0Z" fill="url(#g)"/><circle cx="32" cy="32" r="11" fill="#fff"/><circle cx="32" cy="32" r="8" fill="#1a6fe0"/></svg>';
@@ -245,7 +393,7 @@ const doelMarker=new maplibregl.Marker({color:'#d93025'});
 
 /* ---------- Toestand ---------- */
 let pos=null, koers=0, snelheid=0, vorige=null;
-let doel=null, routes={}, gekozen='brom', route=null;
+let doel=null, route=null;
 let rijdt=false, volgt=true, stemAan=opslag.lees('stem',true), aanvraag=0;
 let segment=0, afgelegd=0, stap=1, gezegd={}, ernaast=0, laatsteHerroute=0, bezig=false, slot=null;
 
@@ -289,45 +437,17 @@ function toonSnelheid(limiet){
   $('teller').classList.toggle('hard',v>mag+3);
   $('teller').hidden=!(rijdt||(snelheid>2.5&&$('onder').hidden));
 }
-function maakLijn(punten){        // omgekeerde van ontcijfer()
-  let uit='',a=0,b=0;
-  const zet=v=>{ v=v<0?~(v<<1):v<<1; while(v>=32){ uit+=String.fromCharCode((32|(v&31))+63); v>>=5 } uit+=String.fromCharCode(v+63) };
-  for(const [x,y] of punten){ const la=Math.round(y*1e6),lo=Math.round(x*1e6); zet(la-a); zet(lo-b); a=la; b=lo }
-  return uit;
-}
-// Haalt de limieten in stukjes op, rustig na elkaar om de gratis server te sparen
-async function haalLimieten(r,soort){
-  if(r.limiet) return; r.limiet=[]; const STUK=300;
-  for(let i=0;i<r.punten.length-1;i+=STUK){
-    if(r!==route){ r.limiet=null; return }
-    const deel=r.punten.slice(i,i+STUK+1);
-    const data={encoded_polyline:maakLijn(deel),costing:PROFIELEN[soort].costing,shape_match:'edge_walk',
-      filters:{attributes:['edge.speed_limit','edge.road_class','edge.begin_shape_index','edge.end_shape_index'],action:'include'}};
-    for(let poging=0;poging<2;poging++){
-      try{
-        const j=await vraag('trace_attributes',data);
-        for(const e of j.edges){
-          for(let k=e.begin_shape_index;k<e.end_shape_index;k++) r.limiet[i+k]=e.speed_limit;
-          if(e.road_class==='motorway'||e.road_class==='trunk') r.autoweg=true;
-        }
-        break;
-      }catch{ await wacht(2500) }
-    }
-    if(r===route&&!rijdt) toonUitleg();
-    await wacht(1100);
-  }
-}
 // Zonder route: vraag de limiet op van de weg waar je nu rijdt
-let losBezig=false, losPlek=null, losTijd=0, losLimiet=0;
+let losBezig=false, losTijd=0, losLimiet=0;
 async function losRijden(){
   toonSnelheid(losLimiet);
-  if(snelheid<2.5||losBezig||doel||Date.now()-losTijd<8000||(losPlek&&meters(losPlek,pos)<80)) return;
-  losBezig=true; losTijd=Date.now(); losPlek=pos;
+  if(snelheid<2.5||losBezig||doel||Date.now()-losTijd<3000) return;
+  losBezig=true; losTijd=Date.now();
   try{
-    const j=await vraag('locate',{locations:[{lat:pos[1],lon:pos[0]}],costing:'motor_scooter',verbose:true},8000);
-    const hoek=e=>{ const h=Math.abs(((e.heading-koers)%180+180)%180); return Math.min(h,180-h) };
-    const e=(j[0].edges||[]).filter(e=>e.distance<25&&hoek(e)<35).sort((a,b)=>a.distance-b.distance)[0];
-    losLimiet=e?e.edge_info.speed_limit:0;
+    await netInfo(); await laadRond(pos,200);
+    const hoek=c=>{ const h=Math.abs(draai(koers,c.h)); return Math.min(h,180-h) };
+    const c=dichtbij(pos,25,e=>e.vl&3).filter(c=>hoek(c)<35)[0];
+    losLimiet=c?net.E[c.id].lim:0;
   }catch{ losLimiet=0 }
   losBezig=false; if(!rijdt) toonSnelheid(losLimiet);
 }
@@ -376,52 +496,31 @@ for(const ev of ['touchend','touchcancel','touchmove','movestart']) map.on(ev,()
 map.on('contextmenu',e=>{ if(!rijdt&&!('ontouchstart' in window)) kies({naam:'Punt op de kaart',p:[e.lngLat.lng,e.lngLat.lat]}) });
 map.on('click',()=>{ if(!$('lijst').hidden) sluitZoek() });
 
-/* ---------- Route ophalen ---------- */
-async function haalRoute(soort,metKoers){
-  const pr=PROFIELEN[soort], van={lat:pos[1],lon:pos[0]};
-  if(metKoers&&snelheid>2){ van.heading=Math.round(koers); van.heading_tolerance=60 }
-  const trip=(await vraag('route',{locations:[van,{lat:doel.p[1],lon:doel.p[0]}],costing:pr.costing,costing_options:pr.costing_options,language:'nl-NL'})).trip;
-  const punten=ontcijfer(trip.legs[0].shape), cum=[0];
-  for(let i=1;i<punten.length;i++) cum.push(cum[i-1]+meters(punten[i-1],punten[i]));
-  return {punten,cum,stappen:trip.legs[0].maneuvers,tijd:trip.summary.time,lengte:cum[cum.length-1],snelweg:trip.summary.has_highway};
-}
+/* ---------- Route maken ---------- */
 async function plan(){
   const nr=++aanvraag;
-  routes={}; route=null; tekenRoute();
-  $('boven').hidden=true; $('vannaar').hidden=$('onder').hidden=false; $('teller').hidden=true;
-  $('doel').textContent=doel.naam; $('start').disabled=true; $('k-brom').hidden=$('k-kort').hidden=true; $('uitleg').className='';
+  route=null; tekenRoute();
+  $('boven').hidden=true; $('vannaar').hidden=$('onder').hidden=false; $('teller').hidden=$('totaal').hidden=true;
+  $('doel').textContent=doel.naam; $('start').disabled=true; $('uitleg').className='';
   if(!pos){ $('uitleg').textContent='Wachten op je locatie…'; startGps(); return }
-  $('uitleg').textContent='Beste brommerroute zoeken…';
-  await Promise.all(['brom','kort'].map(async s=>{ try{ const r=await haalRoute(s); if(nr===aanvraag) routes[s]=r }catch{} }));
+  $('uitleg').textContent='Brommerroute zoeken…';
+  let r=null, fout='Geen brommerroute gevonden. Kies een punt vlak bij een weg, binnen Nederland.';
+  try{ await netInfo() }catch{ fout='Het wegennet is niet geladen. Controleer je internet, en of de actie op GitHub klaar is (tabblad Actions, groen vinkje).' }
+  if(net.info) try{ r=await zoekRoute(pos,doel.p) }catch{ fout='Een deel van het wegennet laadde niet. Controleer je internet en probeer het opnieuw.' }
   if(nr!==aanvraag) return;
-  // De tweede route is alleen nuttig als hij echt korter is
-  if(routes.kort&&(routes.kort.snelweg||(routes.brom&&routes.kort.lengte>routes.brom.lengte*.93))) delete routes.kort;
-  for(const s of ['brom','kort']) if(routes[s]){ const k=$('k-'+s); k.hidden=false; k.querySelector('b').textContent=toonTijd(routes[s].tijd); k.querySelector('em').textContent='('+toonAfstand(routes[s].lengte)+')' }
-  const eerste=routes.brom?'brom':routes.kort?'kort':null;
-  if(eerste) kiesRoute(eerste);
-  else $('uitleg').textContent='Geen route gevonden. Controleer je internet, ga terug en probeer het opnieuw.';
-}
-function toonUitleg(){
-  const fout=route.autoweg;
-  $('uitleg').textContent=(fout?'Let op: hier kan een autoweg in zitten. Daar mag je niet op. ':'')+PROFIELEN[gekozen].uitleg;
-  $('uitleg').className=fout||gekozen==='kort'?'let':'';
-}
-function kiesRoute(s){
-  gekozen=s; route=routes[s];
-  $('k-brom').setAttribute('aria-pressed',s==='brom'); $('k-kort').setAttribute('aria-pressed',s==='kort');
-  toonUitleg(); $('start').disabled=!!route.snelweg;
-  if(route.snelweg) $('uitleg').textContent='Deze route bevat een snelweg en is niet geschikt voor de brommer.';
-  tekenRoute(); indeling();
-  const b=new maplibregl.LngLatBounds(); Object.values(routes).forEach(r=>r.punten.forEach(p=>b.extend(p)));
+  if(!r){ $('uitleg').textContent=fout; return }
+  route=r; $('totaal').hidden=false; $('totaal').firstElementChild.textContent=toonTijd(r.tijd); $('totaal').lastElementChild.textContent='('+toonAfstand(r.lengte)+')';
+  $('uitleg').className=r.twijfel?'let':'';
+  $('uitleg').textContent=r.twijfel?'Let op: het oranje stuk ('+toonAfstand(Math.max(10,r.twijfel))+') is een doorgaande 70- of 80-weg. Er is geen andere route gevonden. Rijd daar alleen als de borden het toestaan.'
+    :'Over wegen en bromfietspaden waar je brommer volgens OpenStreetMap mag komen. Borden gaan altijd voor.'+(r.onverhard>200?' Bevat '+toonAfstand(r.onverhard)+' onverhard.':'');
+  $('start').disabled=false; tekenRoute(); indeling();
+  const b=new maplibregl.LngLatBounds(); r.punten.forEach(p=>b.extend(p));
   const breed=innerWidth>innerHeight&&innerHeight<=520;
-  map.fitBounds(b,{padding:breed?{top:50,bottom:30,right:50,left:innerWidth*.5}:{top:$('vannaar').offsetHeight+70,left:45,right:45,bottom:$('onder').offsetHeight+30},duration:600});
-  haalLimieten(route,s);
+  map.fitBounds(b,{maxZoom:16,padding:breed?{top:50,bottom:30,right:50,left:innerWidth*.5}:{top:$('vannaar').offsetHeight+50,left:45,right:45,bottom:$('onder').offsetHeight+30},duration:600});
 }
-$('k-brom').onclick=()=>kiesRoute('brom');
-$('k-kort').onclick=()=>kiesRoute('kort');
 $('annuleer').onclick=naarBegin;
 function naarBegin(){
-  aanvraag++; rijdt=false; doel=route=null; routes={}; tekenRoute(); doelMarker.remove(); ikEl.innerHTML=STIP; losLimiet=0;
+  aanvraag++; rijdt=false; doel=route=null; tekenRoute(); doelMarker.remove(); ikEl.innerHTML=STIP; losLimiet=0;
   for(const i of ['onder','vannaar','hud','rit']) $(i).hidden=true; $('boven').hidden=false; meld('');
   try{ slot?.release() }catch{} slot=null; if('speechSynthesis' in window) speechSynthesis.cancel();
   if(pos) ikMarker.setLngLat(pos);
@@ -480,7 +579,7 @@ function volgRoute(){
   const S=route.stappen, punt=s=>route.cum[s.begin_shape_index];
   while(stap<S.length-1&&punt(S[stap])<afgelegd-8) stap++;
   const s=S[stap], tot=Math.max(0,punt(s)-afgelegd), rest=Math.max(0,route.lengte-afgelegd);
-  toonSnelheid(ernaast?0:route.limiet?.[segment]);
+  toonSnelheid(ernaast?0:route.limiet[segment]);
   if(rest<25&&ernaast===0){ aangekomen(); return }
   $('afstand').textContent=toonAfstand(tot);
   $('actie').textContent=kort(s);
@@ -500,13 +599,14 @@ function volgRoute(){
   if(volgt) map.easeTo({center:ernaast||q.d>=20?pos:q.q,bearing:koers,zoom:snelheid>9?16.3:17,pitch:50,duration:900,easing:t=>t,padding:{top:map.getContainer().clientHeight*.38,bottom:0,left:0,right:0}});
 }
 async function herbereken(){
-  if(bezig||Date.now()-laatsteHerroute<12000) return;
+  if(bezig||Date.now()-laatsteHerroute<8000) return;
   bezig=true; laatsteHerroute=Date.now(); const nr=aanvraag; meld('Nieuwe route zoeken…',0);
   try{
-    const r=await haalRoute(gekozen,true);
+    const r=await zoekRoute(pos,doel.p,snelheid>2?koers:null);
     if(!rijdt||nr!==aanvraag) return;
-    if(r.snelweg){ meld('De nieuwe route gaat over een snelweg. Rijd terug naar de blauwe lijn.',8000); return }
-    route=r; beginRoute(); tekenRoute(); meld(''); zeg('Nieuwe route.'); volgRoute(); haalLimieten(r,gekozen);
+    if(!r) throw 0;
+    if(r.twijfel>(route.twijfel||0)+20){ meld('Geen veilige nieuwe route vanaf hier. Keer terug naar de blauwe lijn.',8000); return }
+    route=r; beginRoute(); tekenRoute(); meld(''); zeg('Nieuwe route.'); volgRoute();
   }catch{ if(rijdt) meld('Geen nieuwe route gevonden. De blauwe lijn is nog de oude.') }
   finally{ bezig=false; if(!rijdt) meld('') }
 }
