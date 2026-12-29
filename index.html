@@ -35,6 +35,10 @@ svg{display:block}
 #lijst small,#lijst b{display:block}#lijst b{font-weight:500}#lijst small{color:var(--zacht);font-size:14px}
 #lijst .kop{padding:12px 16px 6px;color:var(--zacht);font-size:14px}
 
+#lijst .soorten{display:flex;gap:8px;overflow-x:auto;padding:12px 16px 6px;scrollbar-width:none}
+#lijst .soorten::-webkit-scrollbar{display:none}
+#lijst .soorten button{flex:none;width:auto;min-height:44px;padding:0 16px;border-radius:22px;background:var(--vlak2);font-size:15px}
+
 #vannaar{display:flex;background:var(--vlak);border-radius:18px;box-shadow:var(--schaduw);padding:6px 14px 6px 2px}
 #kiesstart{display:flex;align-items:center;gap:12px;width:100%;height:42px;text-align:left}#kiesstart span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#kiesstart svg{color:var(--zacht)}
 #grof{margin:0 2px 12px;padding:10px 12px;border-radius:12px;background:var(--vlak2);color:var(--letop);font-size:14px}
@@ -49,6 +53,7 @@ svg{display:block}
 .keuze{display:block;width:100%;padding:8px 12px;border-radius:14px;text-align:left;border:2px solid transparent}
 .keuze[aria-pressed=true]{background:var(--vlak2);border-color:var(--blauw)}
 .keuze b{font-size:21px;font-weight:600;color:var(--tijd)}.keuze em{font-style:normal;color:var(--zacht);font-size:17px}.keuze small{display:block;color:var(--zacht);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.keuze.hard b,.keuze.hard small{color:var(--letop)}
 #uitleg{margin:10px 2px 14px;font-size:14px;color:var(--zacht)}
 #uitleg.let{color:var(--letop)}
 .groot{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;height:52px;border-radius:26px;background:var(--blauw);color:#fff;font-size:18px;font-weight:600}
@@ -94,7 +99,7 @@ svg{display:block}
 
 <div id="boven" class="los"><div id="zoekvak">
   <div id="zoekrij"><svg viewBox="0 0 24 24" width="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
-  <input id="zoek" type="search" placeholder="Zoek hier" aria-label="Bestemming zoeken" autocomplete="off" enterkeyhint="search">
+  <input id="zoek" type="search" placeholder="Zoek hier" aria-label="Adres, winkel of andere plek zoeken" autocomplete="off" enterkeyhint="search">
   <button id="wis" aria-label="Sluiten" hidden><svg viewBox="0 0 24 24" width="24" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
   <ul id="lijst" hidden></ul>
 </div></div>
@@ -140,6 +145,20 @@ const TOCH_TOEGESTAAN = ['Vogelweg','Duivenkamp','Fazantenkamp','Pauwenkamp','Re
   'Safariweg','Zebraspoor','Kamelenspoor']
   .map(naam => [naam, 5.03, 52.14]);        // Maarssenbroek: Vogelweg, Safariweg en de inritten van de wijken eraan
 const ZOEK_API  = 'https://api.pdok.nl/bzk/locatieserver/search/v3_1/free';
+const PLEK_API  = 'https://photon.komoot.io';      // winkels en andere plekken uit OpenStreetMap
+// Knoppen onder het zoekvak: [naam, kenmerk in OpenStreetMap, andere woorden waarop je kunt zoeken]
+const SOORTEN = [
+  ['Supermarkt',['shop:supermarket'],['supermarkten','supermarkt']],
+  ['Tankstation',['amenity:fuel'],['tankstations','tanken','benzine','benzinepomp']],
+  ['Winkels',['shop'],['winkel']],
+  ['Eten',['amenity:restaurant','amenity:fast_food','amenity:cafe'],['restaurant','restaurants','snackbar']],
+  ['Scooterzaak',['shop:motorcycle','shop:motorcycle_repair'],['scooter','brommerzaak','scooterwinkel']],
+  ['Bouwmarkt',['shop:doityourself','shop:hardware'],['bouwmarkten']],
+  ['Pinautomaat',['amenity:atm','amenity:bank'],['pinnen','geldautomaat','bank']],
+  ['Apotheek',['amenity:pharmacy'],['apotheken']],
+  ['Ziekenhuis',['amenity:hospital'],['ziekenhuizen']],
+  ['Station',['railway:station'],['treinstation','stations']],
+];
 const KAART     = 'https://tiles.openfreemap.org/styles/liberty';
 
 /* ---------- Hulpjes ---------- */
@@ -210,7 +229,7 @@ function leesVak(v,b){
     for(let j=0;j<np;j++){ x+=lees(); y+=lees(); p[2*j]=x; p[2*j+1]=y; if(j) len+=afst(p[2*j-2],p[2*j-1],x,y) }
     const a=vakVan(p[0],p[1]), z=vakVan(x,y), ander=a===v?z:a;
     if(ander!==v&&net.vakken.get(ander)?.gelezen) continue;             // staat al in het buurvak
-    const id=net.E.length, e={vl,soort,lim,naam,wid,p,len,a:sleutel(p[0],p[1]),b:sleutel(x,y)};
+    const id=net.E.length, e={vl:vl&3&&lim>=70&&soort<10?vl|V.SNEL:vl,soort,lim,naam,wid,p,len,a:sleutel(p[0],p[1]),b:sleutel(x,y)};
     if(!(vl&3)&&soort<=8&&vl&(V.AHEEN|V.ATERUG)){
       const om=((vl&V.AHEEN)?V.HEEN:0)|((vl&V.ATERUG)?V.TERUG:0);
       if(TOCH_TOEGESTAAN.some(([w,lon,lat])=>naam.replace(/ \(.*\)/,'')===w&&afst(p[0],p[1],lon*1e6,lat*1e6)<4000)) e.vl|=om;
@@ -229,7 +248,7 @@ function tempo(e){ return Math.min(e.lim||99,MAX_BROMMER,BASIS_KMU[e.soort]||30)
 function kosten(e,o){                 // seconden; de factoren zijn voor wat niet mag of niet kan, niet voor smaak
   let f=1;
   if(e.vl&V.NAAST) f*=8;           // er ligt een bromfietspad naast: dat moet je nemen
-  if(e.vl&V.SNEL) f*=15;
+  if(e.vl&V.SNEL) f*=o&&o.min?15:1.3;   // doet alleen mee met o.snel; o.min = zo weinig mogelijk 70/80-weg
   if(e.vl&V.ONVERHARD) f*=2.5;
   if(e.vl&V.BETWIST) f*=15;
   if(e.vl&V.BEST) f*=5;            // alleen bestemmingsverkeer: niet als sluiproute
@@ -272,13 +291,13 @@ async function zoekRoute(van,naar,koers,o={}){
   for(let k=0;k<=ver;k+=stap){ const t=k/ver||0; voor.add(vakVan((van[0]+(naar[0]-van[0])*t)*1e6,(van[1]+(naar[1]-van[1])*t)*1e6)) }
   await Promise.all([...voor].map(laadVak));
   // Eerst alleen wegen die mogen. Begint of eindigt de route dan ver weg, dan mag een 50-weg die op de kaart
-  // verboden staat in nood mee (oranje). Doorgaande 70/80-wegen pas als er echt niets anders is.
-  const ver2=r=>r.extraLopen;      // meters verder dan de dichtstbijzijnde brommerweg
-  let r=await reken(van,naar,koers,false,600,o); if(r&&ver2(r)<=40) return r;
-  const l=await reken(van,naar,koers,false,600,{...o,betwist:true}); if(l&&(!r||ver2(l)<ver2(r)-30)) return l;
+  // verboden staat in nood mee (oranje). Wegen van 70 of harder doen nooit mee, behalve met o.snel: het losse voorstel vóór vertrek.
+  const ver2=r=>r.extraLopen, snel=!!o.snel;      // meters verder dan de dichtstbijzijnde brommerweg
+  let r=await reken(van,naar,koers,snel,600,o); if(r&&ver2(r)<=40) return r;
+  const l=await reken(van,naar,koers,snel,600,{...o,betwist:true}); if(l&&(!r||ver2(l)<ver2(r)-30)) return l;
   if(r) return r;
   await Promise.all([laadRond(van,3000),laadRond(naar,3000)]);
-  return await reken(van,naar,koers,false,3000,{...o,betwist:true})||await reken(van,naar,koers,true,3000,{...o,betwist:true});
+  return reken(van,naar,koers,snel,3000,{...o,betwist:true});
 }
 // Zoekt na de snelste route nog hooguit twee routes die echt anders lopen
 async function zoekAndere(van,naar,eerste,verder){
@@ -297,8 +316,8 @@ async function zoekAndere(van,naar,eerste,verder){
   }
   return uit.sort((a,b)=>a.tijd-b.tijd);
 }
-async function reken(van,naar,koers,noodgeval,ruimte,o={}){
-  const mag=e=>e.vl&3?noodgeval||!(e.vl&V.SNEL):o.betwist&&e.vl&V.BETWIST, magIn=(e,d)=>e.vl&(d?V.TERUG:V.HEEN)||(o.betwist&&magNood(e,d));
+async function reken(van,naar,koers,metSnel,ruimte,o={}){
+  const mag=e=>e.vl&3?metSnel||!(e.vl&V.SNEL):o.betwist&&e.vl&V.BETWIST, magIn=(e,d)=>e.vl&(d?V.TERUG:V.HEEN)||(o.betwist&&magNood(e,d));
   // Alle wegen in de buurt doen mee. Verder lopen is duur, dus de dichtstbijzijnde bereikbare weg wint;
   // zo blijft een afgesloten erf of los paadje naast je bestemming nooit de enige keus.
   const kies=p=>dichtbij(p,ruimte,e=>e.vl&3&&mag(e)).slice(0,3000), lopen=c=>c.d*5;
@@ -339,7 +358,7 @@ async function reken(van,naar,koers,noodgeval,ruimte,o={}){
   }
   if(!einde) return null;
   const pad=[einde.st]; let u=einde.uit; while(typeof u==='number'){ pad.push(u); u=vorig.get(u) } pad.reverse();
-  const r=bouwRoute(pad,u.start,einde.c); r.ruimte=ruimte; r.nood=noodgeval; r.metBetwist=!!o.betwist; r.extraLopen=r.loopStart-S[0].d+r.loopEind-D[0].d; return r;
+  const r=bouwRoute(pad,u.start,einde.c); r.ruimte=ruimte; r.nood=metSnel; r.metBetwist=!!o.betwist; r.extraLopen=r.loopStart-S[0].d+r.loopEind-D[0].d; return r;
 }
 function bouwRoute(pad,start,eind){
   const punten=[],cum=[],limiet=[],soort=[],begin=[]; let tijd=0,twijfel=0,onverhard=0,betwist=0;
@@ -555,24 +574,67 @@ function sluitZoek(){ if(zoekVoor==='start'){ zoekVoor='doel'; $('zoek').placeho
 async function zoek(){
   const q=$('zoek').value.trim(), nr=++zoekNr;
   if(q.length<3){ toonRecent(); return }
-  const u=new URLSearchParams({q,rows:7,fl:'weergavenaam,centroide_ll',fq:'type:(adres OR weg OR postcode OR woonplaats)'});
-  if(pos){ u.set('lat',pos[1].toFixed(2)); u.set('lon',pos[0].toFixed(2)) }
+  const woorden=q.toLowerCase().split(/\s+/), soort=SOORTEN.find(([n,,w])=>n.toLowerCase()===woorden[0]||w.includes(woorden[0]));
   try{
-    const r=await fetch(ZOEK_API+'?'+u); if(!r.ok) throw 0;
-    const j=await r.json(); if(nr!==zoekNr) return;
-    const res=j.response.docs.map(d=>{ const m=d.centroide_ll.match(/POINT\(([\d.-]+) ([\d.-]+)\)/); return {naam:d.weergavenaam,p:[+m[1],+m[2]]} });
-    toonLijst(res, res.length?'':'Niets gevonden. Probeer straat en plaats, of houd je vinger op de kaart.',SPELD);
+    if(soort){
+      const rest=woorden.slice(1).join(' ').replace(/^in /,''); let bij=null, waar='';
+      if(!rest) bij=pos||map.getCenter().toArray();
+      else{ const w=(await zoekAdres(rest,'type:woonplaats'))[0]; if(w&&w.naam.toLowerCase().startsWith(rest)){ bij=w.p; waar=' in de buurt van '+w.naam.split(', ')[0] } }
+      if(nr!==zoekNr) return;
+      if(bij){
+        if(!rest) toonLijst([],soort[0]+' zoeken…');
+        const res=await zoekSoort(soort,bij); if(nr!==zoekNr) return;
+        toonLijst(res,res.length?soort[0]+(waar||(pos?' bij jou in de buurt':' bij het midden van de kaart')):'Niets gevonden binnen 15 km.',SPELD); return;
+      }
+    }
+    const [A,P]=await Promise.allSettled([zoekAdres(q,'type:(adres OR weg OR postcode OR woonplaats)'),zoekPlek(q)]); if(nr!==zoekNr) return;
+    if(A.status==='rejected'&&P.status==='rejected') throw 0;
+    const adres=A.value||[], plek=P.value||[];
+    // Lijkt het op een adres, dan adressen bovenaan; anders de winkels en plekken
+    const isAdres=/\d/.test(q)||adres[0]&&adres[0].naam.toLowerCase().startsWith(woorden[0]);
+    const res=isAdres?[...adres.slice(0,5),...plek]:[...plek,...adres.slice(0,4)];
+    toonLijst(res, P.status==='rejected'?'Winkels en andere plekken laden nu niet; dit zijn alleen adressen.':res.length?'':'Niets gevonden. Probeer straat en plaats, of houd je vinger op de kaart.',SPELD);
   }catch{ if(nr===zoekNr) toonLijst([],'Zoeken lukt nu niet. Controleer je internet.') }
 }
-function toonRecent(){ const r=opslag.lees('recent',[]); toonLijst(r,r.length?'Recent':'Typ een adres, of houd je vinger op de kaart.',KLOK) }
-function toonLijst(items,kop,icoon){
+async function haalJson(u){          // hooguit 6 seconden wachten
+  const c=new AbortController(), t=setTimeout(()=>c.abort(),6000);
+  try{ const r=await fetch(u,{signal:c.signal}); if(!r.ok) throw new Error('zoeken '+r.status); return await r.json() }finally{ clearTimeout(t) }
+}
+async function zoekAdres(q,fq){
+  const u=new URLSearchParams({q,rows:7,fl:'weergavenaam,centroide_ll',fq});
+  if(pos){ u.set('lat',pos[1].toFixed(2)); u.set('lon',pos[0].toFixed(2)) }
+  return (await haalJson(ZOEK_API+'?'+u)).response.docs.map(d=>{ const m=d.centroide_ll.match(/POINT\(([\d.-]+) ([\d.-]+)\)/); return {naam:d.weergavenaam,p:[+m[1],+m[2]]} });
+}
+async function zoekPlek(q){          // op naam, bijvoorbeeld "Albert Heijn"
+  const m=pos||map.getCenter().toArray(), u=new URLSearchParams({q,limit:6,lang:'default',lat:m[1].toFixed(2),lon:m[0].toFixed(2),bbox:'3.2,50.7,7.3,53.7'});
+  for(const t of ['shop','amenity','leisure','tourism','craft','office','healthcare','railway:station']) u.append('osm_tag',t);
+  const j=await haalJson(PLEK_API+'/api?'+u); return plekken({features:(j.features||[]).filter(f=>f.properties.name)});
+}
+async function zoekSoort([naam,tags],bij){
+  const u=new URLSearchParams({lat:bij[1].toFixed(3),lon:bij[0].toFixed(3),radius:15,limit:20,lang:'default'}); tags.forEach(t=>u.append('osm_tag',t));
+  return plekken(await haalJson(PLEK_API+'/reverse?'+u),naam).sort((a,b)=>meters(bij,a.p)-meters(bij,b.p)).slice(0,12);
+}
+function plekken(j,anders){
+  const gezien=new Set();
+  return (j.features||[]).filter(f=>!f.properties.countrycode||f.properties.countrycode==='NL').map(f=>{
+    const e=f.properties, straat=[e.street,e.housenumber].filter(Boolean).join(' ');
+    return {naam:[e.name||anders,straat,e.city||e.town||e.village].filter(Boolean).join(', '),p:f.geometry.coordinates,plek:true};
+  }).filter(i=>{ const k=i.naam+i.p.map(x=>x.toFixed(3)); return i.naam&&!gezien.has(k)&&gezien.add(k) });
+}
+function toonRecent(){ const r=opslag.lees('recent',[]); toonLijst(r,r.length?'Recent':'Typ een adres of winkel, of houd je vinger op de kaart.',KLOK,true) }
+function toonLijst(items,kop,icoon,knoppen){
   if(zoekVoor==='start') items=[GPS,...items];
   const l=$('lijst'); l.textContent='';
+  if(knoppen){
+    const li=document.createElement('li'); li.className='soorten';
+    for(const [naam] of SOORTEN){ const b=document.createElement('button'); b.textContent=naam; b.onclick=()=>{ clearTimeout(zoekTimer); $('zoek').value=naam; $('zoek').blur(); zoek() }; li.append(b) }
+    l.append(li);
+  }
   if(kop){ const li=document.createElement('li'); li.className='kop'; li.textContent=kop; l.append(li) }
   for(const it of items){
     const li=document.createElement('li'), b=document.createElement('button'), k=it.naam.indexOf(', ');
     b.innerHTML='<i>'+(icoon||SPELD)+'</i><span><b></b><small></small></span>';
-    b.querySelector('b').textContent=k<0?it.naam:it.naam.slice(0,k); b.querySelector('small').textContent=k<0?'':it.naam.slice(k+2);
+    b.querySelector('b').textContent=k<0?it.naam:it.naam.slice(0,k); b.querySelector('small').textContent=(it.plek&&pos?toonAfstand(meters(pos,it.p))+(k<0?'':' · '):'')+(k<0?'':it.naam.slice(k+2));
     b.onclick=()=>kies(it); li.append(b); l.append(li);
   }
   l.hidden=$('wis').hidden=false;
@@ -582,7 +644,7 @@ const GPS={naam:'Jouw locatie, via gps',gps:true};
 function kies(it){
   if(zoekVoor==='start'){ start=it.gps?null:it; sluitZoek(); toonStart(); plan(); return }
   doel=it; sluitZoek();
-  if(it.naam!=='Punt op de kaart') opslag.schrijf('recent',[it,...opslag.lees('recent',[]).filter(r=>r.naam!==it.naam)].slice(0,6));
+  if(it.naam!=='Punt op de kaart') opslag.schrijf('recent',[it,...opslag.lees('recent',[]).filter(r=>r.naam!==it.naam||it.plek&&meters(r.p,it.p)>100)].slice(0,6));
   doelMarker.setLngLat(it.p).addTo(map); plan();
 }
 // Lang drukken op de kaart = bestemming
@@ -605,33 +667,49 @@ async function plan(){
   }
   const van=planVan=start?start.p:pos;
   $('uitleg').textContent='Snelste brommerroute zoeken…';
-  let r=null, fout='Geen brommerroute gevonden: er is volgens de kaart geen toegestane weg tussen deze punten. Dit werkt alleen binnen Nederland.';
+  let r=null, mislukt=false, fout='Geen brommerroute gevonden: er is volgens de kaart geen toegestane weg tussen deze punten. Dit werkt alleen binnen Nederland.';
   try{ await netInfo() }catch{ fout='Het wegennet is niet geladen. Controleer je internet, en of de actie op GitHub klaar is (tabblad Actions, groen vinkje).' }
-  if(net.info) try{ r=await zoekRoute(van,doel.p) }catch{ fout='Een deel van het wegennet laadde niet. Controleer je internet en probeer het opnieuw.' }
+  if(net.info) try{ r=await zoekRoute(van,doel.p) }catch{ mislukt=true; fout='Een deel van het wegennet laadde niet. Controleer je internet en probeer het opnieuw.' }
   if(!zelfde()) return;
-  if(!r){ $('uitleg').textContent=fout; $('opnieuw').hidden=false; $('start').hidden=true; return }
+  const bezigNog=()=>zelfde()&&!rijdt, zoekSnel=async min=>{ try{ const q=await zoekRoute(van,doel.p,null,{snel:true,min}); if(q) q.min=min; return q&&q.twijfel>0?q:null }catch{ return null } };
+  if(!r){
+    const q=net.info&&!mislukt?await zoekSnel(true):null; if(!zelfde()) return;
+    if(q){ opties=[q]; toonOpties(true); return }        // niet vooraf gekozen: dat moet je zelf doen
+    $('uitleg').textContent=fout; $('opnieuw').hidden=false; $('start').hidden=true; return
+  }
   opties=[r]; kiesRoute(r,true);
-  try{ const o=await zoekAndere(van,doel.p,r,()=>zelfde()&&!rijdt); if(o&&zelfde()&&!rijdt){ opties=o; kiesRoute(route,true) } }catch{}
+  let meer=[r]; try{ meer=await zoekAndere(van,doel.p,r,bezigNog)||meer }catch{}
+  if(!bezigNog()) return;
+  // Voorstel over een 70/80-weg: alleen als het echt scheelt, en altijd achteraan
+  const loop=x=>x.loopStart+x.loopEind, q=await zoekSnel(loop(r)>300); if(!bezigNog()) return;
+  if(q&&(q.tijd<Math.min(...meer.map(x=>x.tijd))-120||loop(q)<loop(r)-300)) meer=[...meer,q];
+  opties=meer; kiesRoute(route,true);
 }
-function kiesRoute(r,beeld){
-  if(!r) return; route=r; const l=$('opties'), snelst=opties[0], kortst=opties.reduce((a,b)=>b.lengte<a.lengte-50?b:a,snelst); l.textContent=''; l.hidden=false;
+function toonOpties(beeld){
+  const l=$('opties'), gewoon=opties.filter(o=>!o.twijfel), snelst=gewoon[0], kortst=gewoon.reduce((a,b)=>b.lengte<a.lengte-50?b:a,snelst); l.textContent=''; l.hidden=false;
   opties.forEach(o=>{
-    const b=document.createElement('button'); b.className='keuze'; b.setAttribute('aria-pressed',o===r);
+    const b=document.createElement('button'); b.className='keuze'; b.setAttribute('aria-pressed',o===route);
     b.innerHTML='<b></b> <em></em><small></small>'; b.children[0].textContent=toonTijd(o.tijd); b.children[1].textContent='('+toonAfstand(o.lengte)+')';
-    const naam=o===snelst?(o===kortst&&opties.length>1?'Snelste en kortste':'Snelste'):o===kortst?'Kortste':'Andere route';
+    const naam=o.twijfel?'Over 70/80-weg: '+toonAfstand(Math.max(10,o.twijfel)):o===snelst?(o===kortst&&gewoon.length>1?'Snelste en kortste':'Snelste'):o===kortst?'Kortste':'Andere route';
+    if(o.twijfel) b.classList.add('hard');
     b.children[2].textContent=naam+(o.via?' · via '+o.via.replace(/ \(.*\)/,''):''); b.onclick=()=>kiesRoute(o); l.append(b);
   });
-  $('uitleg').className=r.twijfel||r.betwist?'let':'';
-  $('uitleg').textContent=r.twijfel?'Let op: het oranje stuk ('+toonAfstand(Math.max(10,r.twijfel))+') is een doorgaande 70- of 80-weg. Er is geen andere route gevonden. Rijd daar alleen als de borden het toestaan.'
-    :'Toegestaan volgens OpenStreetMap, zonder actuele files of afsluitingen. Borden gaan altijd voor.'+(r.onverhard>200?' Bevat '+toonAfstand(r.onverhard)+' onverhard.':'');
-  if(r.betwist) $('uitleg').textContent='Let op: '+toonAfstand(Math.max(10,r.betwist))+' (oranje) staat op de kaart als verboden voor brommers, maar anders kom je hier niet weg. Kijk of er een bord staat voordat je er rijdt. '+(r.twijfel?$('uitleg').textContent:'Borden gaan altijd voor.');
-  if(r.loopEind>100) $('uitleg').textContent+=' De route stopt '+toonAfstand(r.loopEind)+' voor je bestemming, want dichterbij ligt geen bereikbare brommerweg.';
-  if(r.loopStart>100) $('uitleg').textContent+=' De route begint '+toonAfstand(r.loopStart)+' bij je vandaan.';
-  $('start').disabled=false; tekenRoute(); indeling();
+  if(!route){ $('uitleg').className='let'; $('uitleg').textContent='Er is geen route zonder 70- of 80-weg. Tik op de route hierboven als je hem toch wilt bekijken.'; $('start').disabled=true }
+  tekenRoute(); indeling();
   if(!beeld) return;
   const b=new maplibregl.LngLatBounds(); opties.forEach(o=>o.punten.forEach(p=>b.extend(p)));
   const breed=innerWidth>innerHeight&&innerHeight<=520;
   map.fitBounds(b,{maxZoom:16,padding:breed?{top:50,bottom:30,right:50,left:innerWidth*.5}:{top:$('vannaar').offsetHeight+50,left:45,right:45,bottom:Math.min($('onder').offsetHeight+30,innerHeight*.6)},duration:600});
+}
+function kiesRoute(r,beeld){
+  if(!r) return; route=r;
+  $('uitleg').className=r.twijfel||r.betwist?'let':'';
+  $('uitleg').textContent=r.twijfel?'Let op: het oranje stuk ('+toonAfstand(Math.max(10,r.twijfel))+') is een 70- of 80-weg. Rijd daar alleen als de borden het toestaan.'
+    :'Toegestaan volgens OpenStreetMap, zonder actuele files of afsluitingen. Borden gaan altijd voor.'+(r.onverhard>200?' Bevat '+toonAfstand(r.onverhard)+' onverhard.':'');
+  if(r.betwist) $('uitleg').textContent='Let op: '+toonAfstand(Math.max(10,r.betwist))+' (oranje) staat op de kaart als verboden voor brommers, maar anders kom je hier niet weg. Kijk of er een bord staat voordat je er rijdt. '+(r.twijfel?$('uitleg').textContent:'Borden gaan altijd voor.');
+  if(r.loopEind>100) $('uitleg').textContent+=' De route stopt '+toonAfstand(r.loopEind)+' voor je bestemming, want dichterbij ligt geen bereikbare brommerweg.';
+  if(r.loopStart>100) $('uitleg').textContent+=' De route begint '+toonAfstand(r.loopStart)+' bij je vandaan.';
+  $('start').disabled=false; toonOpties(beeld);
 }
 const wacht=ms=>new Promise(r=>setTimeout(r,ms));
 $('annuleer').onclick=naarBegin;
@@ -719,11 +797,14 @@ async function herbereken(){
   if(bezig||Date.now()-laatsteHerroute<8000) return;
   bezig=true; laatsteHerroute=Date.now(); const nr=aanvraag; meld('Nieuwe route zoeken…',0);
   try{
-    const r=await zoekRoute(pos,doel.p,snelheid>2?koers:null,{kort:route.kort});
+    const k=snelheid>2?koers:null, erger=r=>r.twijfel>(route.twijfel||0)+20||r.betwist>(route.betwist||0)+20;
+    // Een 70/80-weg mag alleen mee als je die vóór vertrek zelf hebt gekozen
+    let r=route.twijfel?await zoekRoute(pos,doel.p,k,{kort:route.kort,snel:true,min:route.min}):null; if(r) r.min=route.min;
+    if(!r||erger(r)) r=await zoekRoute(pos,doel.p,k,{kort:route.kort})||r;
     if(r) r.kort=route.kort;
     if(!rijdt||nr!==aanvraag) return;
     if(!r) throw 0;
-    if(r.twijfel>(route.twijfel||0)+20||r.betwist>(route.betwist||0)+20){ meld('Geen veilige nieuwe route vanaf hier. Keer terug naar de blauwe lijn.',8000); return }
+    if(erger(r)){ meld('Geen veilige nieuwe route vanaf hier. Keer terug naar de blauwe lijn.',8000); return }
     route=r; beginRoute(); tekenRoute(); meld(''); zeg('Nieuwe route.'); volgRoute();
   }catch{ if(rijdt) meld('Geen nieuwe route gevonden. De blauwe lijn is nog de oude.') }
   finally{ bezig=false; if(!rijdt) meld('') }
