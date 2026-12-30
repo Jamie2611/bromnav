@@ -26,16 +26,18 @@ jobs:
         uses: actions/cache@v6
         with:
           path: site/wegen
-          key: wegen-${{ steps.week.outputs.nr }}-${{ hashFiles('maak_wegen.py') }}
+          key: wegen-${{ steps.week.outputs.nr }}-${{ hashFiles('maak_wegen.py', 'maak_plekken.py') }}
       - if: steps.bewaard.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -q && sudo apt-get install -yq osmium-tool
           python3 -m venv /tmp/py && /tmp/py/bin/pip install -q osmium numpy
           curl -fL --retry 3 -o /tmp/nl.osm.pbf https://download.geofabrik.de/europe/netherlands-latest.osm.pbf
           osmium tags-filter /tmp/nl.osm.pbf w/highway w/route=ferry r/type=restriction -o /tmp/wegen.osm.pbf
+          osmium tags-filter /tmp/nl.osm.pbf nwr/shop nwr/amenity nwr/leisure nwr/tourism nwr/craft nwr/healthcare nwr/office nwr/railway=station n/place=city,town,village,hamlet -o /tmp/plekken.osm.pbf
           rm /tmp/nl.osm.pbf
           mkdir -p site
           /tmp/py/bin/python maak_wegen.py /tmp/wegen.osm.pbf site/wegen
+          /tmp/py/bin/python maak_plekken.py /tmp/plekken.osm.pbf site/wegen/plekken.bin || echo '::warning::De lijst met winkels en plekken is niet gemaakt'
       - run: cp index.html site/
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

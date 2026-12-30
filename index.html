@@ -145,19 +145,18 @@ const TOCH_TOEGESTAAN = ['Vogelweg','Duivenkamp','Fazantenkamp','Pauwenkamp','Re
   'Safariweg','Zebraspoor','Kamelenspoor']
   .map(naam => [naam, 5.03, 52.14]);        // Maarssenbroek: Vogelweg, Safariweg en de inritten van de wijken eraan
 const ZOEK_API  = 'https://api.pdok.nl/bzk/locatieserver/search/v3_1/free';
-const PLEK_API  = 'https://photon.komoot.io';      // winkels en andere plekken uit OpenStreetMap
-// Knoppen onder het zoekvak: [naam, kenmerk in OpenStreetMap, andere woorden waarop je kunt zoeken]
+// Knoppen onder het zoekvak: [naam, soorten uit maak_plekken.py, andere woorden waarop je kunt zoeken]
 const SOORTEN = [
-  ['Supermarkt',['shop:supermarket'],['supermarkten','supermarkt']],
-  ['Tankstation',['amenity:fuel'],['tankstations','tanken','benzine','benzinepomp']],
-  ['Winkels',['shop'],['winkel']],
-  ['Eten',['amenity:restaurant','amenity:fast_food','amenity:cafe'],['restaurant','restaurants','snackbar']],
-  ['Scooterzaak',['shop:motorcycle','shop:motorcycle_repair'],['scooter','brommerzaak','scooterwinkel']],
-  ['Bouwmarkt',['shop:doityourself','shop:hardware'],['bouwmarkten']],
-  ['Pinautomaat',['amenity:atm','amenity:bank'],['pinnen','geldautomaat','bank']],
-  ['Apotheek',['amenity:pharmacy'],['apotheken']],
-  ['Ziekenhuis',['amenity:hospital'],['ziekenhuizen']],
-  ['Station',['railway:station'],['treinstation','stations']],
+  ['Supermarkt','s',['supermarkten']],
+  ['Tankstation','t',['tankstations','tanken','benzine','benzinepomp']],
+  ['Winkels','swmb',['winkel']],
+  ['Eten','e',['restaurant','restaurants','snackbar']],
+  ['Scooterzaak','m',['scooter','brommerzaak','scooterwinkel']],
+  ['Bouwmarkt','b',['bouwmarkten']],
+  ['Pinautomaat','p',['pinnen','geldautomaat','bank']],
+  ['Apotheek','a',['apotheken']],
+  ['Ziekenhuis','z',['ziekenhuizen']],
+  ['Station','r',['treinstation','stations']],
 ];
 const KAART     = 'https://tiles.openfreemap.org/styles/liberty';
 
@@ -566,7 +565,7 @@ async function losRijden(){
 let zoekTimer, zoekNr=0;
 const KLOK='<svg viewBox="0 0 24 24" width="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg>', SPELD='<svg viewBox="0 0 24 24" width="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21.5S5 14.5 5 9.5a7 7 0 0 1 14 0c0 5-7 12-7 12Z"/><circle cx="12" cy="9.5" r="2.2"/></svg>';
 $('zoek').addEventListener('input',()=>{ clearTimeout(zoekTimer); zoekTimer=setTimeout(zoek,300) });
-$('zoek').addEventListener('focus',()=>{ if($('zoek').value.trim().length<3) toonRecent(); else zoek() });
+$('zoek').addEventListener('focus',()=>{ laadPlekken().catch(()=>{}); if($('zoek').value.trim().length<3) toonRecent(); else zoek() });
 $('zoek').addEventListener('keydown',e=>{ if(e.key==='Enter'){ clearTimeout(zoekTimer); zoek() } });
 $('wis').onclick=sluitZoek;
 function sluitZoek(){ if(zoekVoor==='start'){ zoekVoor='doel'; $('zoek').placeholder='Zoek hier'; if(doel){ $('boven').hidden=true; $('vannaar').hidden=$('onder').hidden=false } }
@@ -574,52 +573,56 @@ function sluitZoek(){ if(zoekVoor==='start'){ zoekVoor='doel'; $('zoek').placeho
 async function zoek(){
   const q=$('zoek').value.trim(), nr=++zoekNr;
   if(q.length<3){ toonRecent(); return }
-  const woorden=q.toLowerCase().split(/\s+/), soort=SOORTEN.find(([n,,w])=>n.toLowerCase()===woorden[0]||w.includes(woorden[0]));
-  try{
-    if(soort){
-      const rest=woorden.slice(1).join(' ').replace(/^in /,''); let bij=null, waar='';
-      if(!rest) bij=pos||map.getCenter().toArray();
-      else{ const w=(await zoekAdres(rest,'type:woonplaats'))[0]; if(w&&w.naam.toLowerCase().startsWith(rest)){ bij=w.p; waar=' in de buurt van '+w.naam.split(', ')[0] } }
-      if(nr!==zoekNr) return;
-      if(bij){
-        if(!rest) toonLijst([],soort[0]+' zoeken…');
-        const res=await zoekSoort(soort,bij); if(nr!==zoekNr) return;
-        toonLijst(res,res.length?soort[0]+(waar||(pos?' bij jou in de buurt':' bij het midden van de kaart')):'Niets gevonden binnen 15 km.',SPELD); return;
-      }
-    }
-    const [A,P]=await Promise.allSettled([zoekAdres(q,'type:(adres OR weg OR postcode OR woonplaats)'),zoekPlek(q)]); if(nr!==zoekNr) return;
-    if(A.status==='rejected'&&P.status==='rejected') throw 0;
-    const adres=A.value||[], plek=P.value||[];
-    // Lijkt het op een adres, dan adressen bovenaan; anders de winkels en plekken
-    const isAdres=/\d/.test(q)||adres[0]&&adres[0].naam.toLowerCase().startsWith(woorden[0]);
-    const res=isAdres?[...adres.slice(0,5),...plek]:[...plek,...adres.slice(0,4)];
-    toonLijst(res, P.status==='rejected'?'Winkels en andere plekken laden nu niet; dit zijn alleen adressen.':res.length?'':'Niets gevonden. Probeer straat en plaats, of houd je vinger op de kaart.',SPELD);
-  }catch{ if(nr===zoekNr) toonLijst([],'Zoeken lukt nu niet. Controleer je internet.') }
+  const woorden=kaal(q).split(/\s+/), soort=SOORTEN.find(([n,,w])=>n.toLowerCase()===woorden[0]||w.includes(woorden[0]));
+  // Adressen en plekken wachten niet op elkaar: wat er is, staat meteen in de lijst
+  let adres=null, plek=null, adresFout=false, plekFout=false, alleenSoort=false;
+  const toon=()=>{
+    if(nr!==zoekNr) return;
+    if(alleenSoort){ toonLijst(plek,soort[0]+(woorden[1]?'':pos?' bij jou in de buurt':' bij het midden van de kaart'),SPELD); return }
+    const A=adres||[], P=plek||[], isAdres=/\d/.test(q)||A[0]&&kaal(A[0].naam).startsWith(woorden[0])&&woorden.every(w=>kaal(A[0].naam).includes(w));   // lijkt het op een adres, dan adressen bovenaan
+    const res=isAdres?[...A.slice(0,5),...P]:[...P,...A.slice(0,4)], bezig=!adres||!plek;
+    toonLijst(res,adresFout&&plekFout?'Zoeken lukt nu niet. Controleer je internet.':plekFout&&adres?'Winkels en andere plekken laden nu niet; dit zijn alleen adressen.':adresFout&&plek?'Adressen laden nu niet; dit zijn alleen winkels en plekken.'
+      :res.length?'':bezig?'Zoeken…':'Niets gevonden. Probeer straat en plaats, of houd je vinger op de kaart.',SPELD);
+  };
+  toon();
+  laadPlekken().then(()=>{
+    if(soort){ const r=zoekPlek(woorden.slice(1).filter(w=>w!=='in'),soort[1]); if(r.length){ alleenSoort=true; plek=r } }
+    if(!alleenSoort) plek=zoekPlek(woorden);
+  }).catch(()=>{ plek=[]; plekFout=true }).then(toon);
+  zoekAdres(q).then(r=>adres=r,()=>{ adres=[]; adresFout=true }).then(()=>{ if(!alleenSoort) toon() });
 }
-async function haalJson(u){          // hooguit 6 seconden wachten
-  const c=new AbortController(), t=setTimeout(()=>c.abort(),6000);
-  try{ const r=await fetch(u,{signal:c.signal}); if(!r.ok) throw new Error('zoeken '+r.status); return await r.json() }finally{ clearTimeout(t) }
-}
-async function zoekAdres(q,fq){
-  const u=new URLSearchParams({q,rows:7,fl:'weergavenaam,centroide_ll',fq});
+async function zoekAdres(q){
+  const u=new URLSearchParams({q,rows:7,fl:'weergavenaam,centroide_ll',fq:'type:(adres OR weg OR postcode OR woonplaats)'});
   if(pos){ u.set('lat',pos[1].toFixed(2)); u.set('lon',pos[0].toFixed(2)) }
-  return (await haalJson(ZOEK_API+'?'+u)).response.docs.map(d=>{ const m=d.centroide_ll.match(/POINT\(([\d.-]+) ([\d.-]+)\)/); return {naam:d.weergavenaam,p:[+m[1],+m[2]]} });
+  const r=await fetch(ZOEK_API+'?'+u); if(!r.ok) throw new Error('zoeken '+r.status);
+  return (await r.json()).response.docs.map(d=>{ const m=d.centroide_ll.match(/POINT\(([\d.-]+) ([\d.-]+)\)/); return {naam:d.weergavenaam,p:[+m[1],+m[2]]} });
 }
-async function zoekPlek(q){          // op naam, bijvoorbeeld "Albert Heijn"
-  const m=pos||map.getCenter().toArray(), u=new URLSearchParams({q,limit:6,lang:'default',lat:m[1].toFixed(2),lon:m[0].toFixed(2),bbox:'3.2,50.7,7.3,53.7'});
-  for(const t of ['shop','amenity','leisure','tourism','craft','office','healthcare','railway:station']) u.append('osm_tag',t);
-  const j=await haalJson(PLEK_API+'/api?'+u); return plekken({features:(j.features||[]).filter(f=>f.properties.name)});
+/* Winkels en andere plekken: één bestand, geladen zodra je het zoekvak gebruikt. Zoeken gebeurt op je telefoon. */
+const kaal=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+let plekken=null;
+function laadPlekken(){
+  if(!plekken){
+    plekken=(async()=>{
+      await netInfo(); const t=new TextDecoder().decode(await pakUit(await net.haal('plekken.bin')));
+      plekken.regels=t.split('\n').map(r=>r.split('\t')); plekken.zoek=kaal(t).split('\n').map(r=>r.split('\t').slice(3).join(' '));
+    })();
+    plekken.catch(()=>plekken=null);
+  }
+  return plekken;
 }
-async function zoekSoort([naam,tags],bij){
-  const u=new URLSearchParams({lat:bij[1].toFixed(3),lon:bij[0].toFixed(3),radius:15,limit:20,lang:'default'}); tags.forEach(t=>u.append('osm_tag',t));
-  return plekken(await haalJson(PLEK_API+'/reverse?'+u),naam).sort((a,b)=>meters(bij,a.p)-meters(bij,b.p)).slice(0,12);
-}
-function plekken(j,anders){
-  const gezien=new Set();
-  return (j.features||[]).filter(f=>!f.properties.countrycode||f.properties.countrycode==='NL').map(f=>{
-    const e=f.properties, straat=[e.street,e.housenumber].filter(Boolean).join(' ');
-    return {naam:[e.name||anders,straat,e.city||e.town||e.village].filter(Boolean).join(', '),p:f.geometry.coordinates,plek:true};
-  }).filter(i=>{ const k=i.naam+i.p.map(x=>x.toFixed(3)); return i.naam&&!gezien.has(k)&&gezien.add(k) });
+function zoekPlek(woorden,soorten){
+  const m=pos||map.getCenter().toArray(), begin=woorden.join(' '), uit=[], gezien=new Set();
+  plekken.zoek.forEach((z,i)=>{
+    const r=plekken.regels[i]; if(soorten&&!soorten.includes(r[0])||!woorden.every(w=>z.includes(w))) return;
+    const p=[r[1]/1e5,r[2]/1e5]; uit.push({r,p,d:meters(m,p),voor:!soorten&&(z.startsWith(begin)||z.startsWith(woorden[0]))?0:1});
+  });
+  uit.sort((a,b)=>a.voor-b.voor||a.d-b.d);
+  const lijst=[];
+  for(const {r,p} of uit){
+    const naam=r.slice(3).filter(Boolean).join(', '), k=naam+p.map(x=>x.toFixed(3)); if(gezien.has(k)) continue;
+    gezien.add(k); lijst.push({naam,p,plek:true}); if(lijst.length>=(soorten?12:6)) break;
+  }
+  return lijst;
 }
 function toonRecent(){ const r=opslag.lees('recent',[]); toonLijst(r,r.length?'Recent':'Typ een adres of winkel, of houd je vinger op de kaart.',KLOK,true) }
 function toonLijst(items,kop,icoon,knoppen){
