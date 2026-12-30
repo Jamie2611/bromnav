@@ -5,7 +5,8 @@ import sys, gzip
 import numpy as np
 import osmium
 
-WINKEL = {'supermarket': 's', 'motorcycle': 'm', 'motorcycle_repair': 'm', 'scooter': 'm', 'doityourself': 'b', 'hardware': 'b'}
+WINKEL = {'supermarket': 's', 'motorcycle': 'm', 'motorcycle_repair': 'm', 'scooter': 'm', 'doityourself': 'b', 'hardware': 'b',
+          'hairdresser': 'k', 'car_repair': 'g', 'tyres': 'g', 'bicycle': 'f', 'bakery': 'd', 'pastry': 'd'}
 VOORZIENING = {'fuel': 't', 'restaurant': 'e', 'fast_food': 'e', 'cafe': 'e', 'atm': 'p', 'bank': 'p', 'pharmacy': 'a', 'hospital': 'z'}
 OVERIG = {
     'amenity': {'bar', 'pub', 'ice_cream', 'food_court', 'cinema', 'theatre', 'library', 'school', 'college', 'university', 'kindergarten',
